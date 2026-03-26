@@ -1,0 +1,901 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>BrandMall 電商平台 — 完整版</title>
+<script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/tailwindcss@3.4.17/dist/tailwind.min.css">
+<style>
+  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f9fafb;margin:0}
+  .sh{overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+  .sx::-webkit-scrollbar{display:none}
+  @keyframes ap{0%,100%{opacity:1}50%{opacity:.5}}
+  .ap{animation:ap 2s ease infinite}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const {useState,useEffect}=React;
+
+// EventBus
+const EB=(()=>{const s={};return{sub(e,f){(s[e]=s[e]||[]).push(f);},unsub(e,f){if(s[e])s[e]=s[e].filter(h=>h!==f);},pub(e,d){console.log('[Bus]',e);(s[e]||[]).forEach(h=>{try{h(d)}catch(x){console.error(x);}});}}})();
+const D={OC:'order.created',PC:'payment.confirmed',PF:'payment.failed',SD:'shipment.dispatched',SU:'shipment.updated',PA:'points.accrued',COMP:'order.completed',RR:'return.requested',WC:'wallet.charged',WW:'wallet.withdrew',MU:'member.upgraded',LD:'ledger.entry',WP:'warehouse.pushed',LP:'label.printed',SS:'sms.sent',PS:'push.sent'};
+
+// ─── MemberAPI (三階分級定價：一般9折/VIP85折/VVIP8折) ───
+const MA={
+  T:[{v:'VVIP',n:'VVIP 鑽石會員',m:50000,d:0.80,b:'💎',ds:'全館8折'},{v:'VIP',n:'VIP 黃金會員',m:10000,d:0.85,b:'🥇',ds:'全館85折'},{v:'NORMAL',n:'一般會員',m:0,d:0.90,b:'🙂',ds:'全館9折'}],
+  db:{'J':{id:'J',name:'品牌主理人 Jane',spend:52000,level:'VVIP',ref:'JANE2026',refCount:12,points:1250}},
+  tier(uid){const m=this.db[uid];if(!m)return this.T[2];return this.T.find(t=>m.spend>=t.m)||this.T[2];},
+  disc(uid){return this.tier(uid).d;},
+  info(uid){const m=this.db[uid];if(!m)return null;return{...m,tier:this.tier(uid)};},
+  upgrade(uid,amt){const m=this.db[uid];if(!m)return;const p=m.level;m.spend+=amt;const t=this.T.find(x=>m.spend>=x.m);m.level=t.v;if(p!==t.v)EB.pub(D.MU,{userId:uid,from:p,to:t.v,badge:t.b});},
+  calcPrice(uid,items,cds){
+    const md=this.disc(uid);
+    const rows=items.map(i=>{const cd=(cds||{})[i.cat]||1;const d=Math.min(md,cd);return{...i,orig:i.price,final:Math.round(i.price*d),d};});
+    return{orig:rows.reduce((s,i)=>s+i.orig,0),total:rows.reduce((s,i)=>s+i.final,0),md,rows};
+  },
+  perf(uid){
+    const ords=OA.all(uid).filter(o=>o.status==='DONE');
+    const rev=ords.reduce((s,o)=>s+o.amount,0);
+    const m=this.db[uid]||{};const t=this.tier(uid);
+    const idx=this.T.findIndex(x=>x.v===t.v);const nxt=idx>0?this.T[idx-1]:null;
+    const gap=nxt?Math.max(0,nxt.m-(m.spend||0)):0;
+    const prog=nxt?Math.min(100,Math.round(((m.spend||0)-t.m)/(nxt.m-t.m)*100)):100;
+    return{rev,cnt:ords.length,avg:ords.length?Math.round(rev/ords.length):0,level:t.n,next:nxt?nxt.n:null,gap,prog};
+  },
+};
+
+// ─── ProductAPI ───────────────────────────────────────────
+const PA={
+  db:{1:{id:1,name:'質感永生玫瑰花禮',cat:'花藝',price:1280,pts:12,stock:15,v:1,img:'https://images.unsplash.com/photo-1563241527-3004b7be0ffd?w=400&q=80'},2:{id:2,name:'天然紫水晶淨化鎮',cat:'水晶',price:3600,pts:36,stock:3,v:1,img:'https://images.unsplash.com/photo-1570144415846-9571f5ceebf5?w=400&q=80'},3:{id:3,name:'高濃度雙效膠原蛋白飲',cat:'保健品',price:890,pts:8,stock:50,v:1,img:'https://images.unsplash.com/photo-1620916566398-39f1143ab7be?w=400&q=80'},4:{id:4,name:'訂製鮮花花束(限時送)',cat:'花藝',price:2200,pts:22,stock:5,v:1,img:'https://images.unsplash.com/photo-1582791695759-4a92da39d53b?w=400&q=80'}},
+  catDisc:{'花藝':0.90,'水晶':1.00,'保健品':0.95},
+  all(c){const a=Object.values(this.db);return c&&c!=='全部'?a.filter(p=>p.cat===c):a;},
+  cd(){return{...this.catDisc};},
+  deduct(items){const e=[];for(const i of items){const p=this.db[i.id];if(!p){e.push('不存在:'+i.id);continue;}if(p.stock<1){e.push('庫存不足:'+p.name);continue;}if(p.v!==i.v){e.push('版本衝突:'+p.name);continue;}p.stock--;p.v++;}if(e.length)throw new Error(e.join('；'));},
+  restore(items){items.forEach(i=>{const p=this.db[i.id];if(p){p.stock++;p.v++;}});},
+};
+
+// ─── OrderAPI ─────────────────────────────────────────────
+const OA={
+  _o:{},_l:[],
+  create(p){const id='ORD-'+Math.floor(Math.random()*100000);const o={id,userId:p.uid,items:p.items,amount:p.total,ship:p.ship,pay:p.pay,status:'PENDING',tid:null,at:new Date().toISOString()};this._o[id]=o;this._w({id,type:'SALE',d:{a:'應收帳款',v:o.amount},c:{a:'銷售收入',v:o.amount},n:'訂單'+id});return{ok:true,orderId:id};},
+  ship(id,tid,carrier){const o=this._o[id];if(!o)return;Object.assign(o,{tid,carrier,status:'SHIPPED',sat:new Date().toISOString()});this._w({id,type:'SHIP',d:{a:'銷貨成本',v:Math.round(o.amount*.6)},c:{a:'存貨',v:Math.round(o.amount*.6)},n:id+'出貨'});return o;},
+  done(id,tx){const o=this._o[id];if(!o)return;Object.assign(o,{status:'DONE',tx,dat:new Date().toISOString()});this._w({id,type:'PAID',d:{a:'銀行存款',v:o.amount},c:{a:'應收帳款',v:o.amount},n:id+'付款完成'});MA.upgrade(o.userId,o.amount);return o;},
+  refund(id){const o=this._o[id];if(!o)return;o.status='REFUND';this._w({id,type:'REFUND',d:{a:'銷售收入',v:o.amount},c:{a:'銀行存款',v:o.amount},n:id+'退款'});},
+  _w(e){const r={...e,at:new Date().toISOString()};this._l.push(r);EB.pub(D.LD,r);},
+  get(id){return this._o[id];},
+  all(uid){return Object.values(this._o).filter(o=>o.userId===uid);},
+  ledger(){return[...this._l];},
+};
+
+// ─── WalletService ────────────────────────────────────────
+const WS={
+  _l:[],
+  dep(uid,amt,src){const e={id:Date.now(),userId:uid,type:'dep',amount:amt,src:src||'manual',at:new Date().toISOString()};this._l.push(e);EB.pub(D.WC,e);return e;},
+  ded(uid,amt,oid){const e={id:Date.now(),userId:uid,type:'ded',amount:amt,oid,at:new Date().toISOString()};this._l.push(e);EB.pub(D.WC,e);return e;},
+  with(uid,amt){const e={id:Date.now(),userId:uid,type:'with',amount:amt,at:new Date().toISOString()};this._l.push(e);EB.pub(D.WW,e);return e;},
+  bal(uid){return this._l.filter(e=>e.userId===uid).reduce((s,e)=>e.type==='dep'?s+e.amount:s-e.amount,MA.db[uid]?.points||0);},
+  log(uid){return this._l.filter(e=>e.userId===uid);},
+};
+
+// ─── ReferralEngine ───────────────────────────────────────
+const RE={
+  tree:{'J':{p:'B',vr:0.05,hr:0.02},'B':{p:null,vr:0.03,hr:0.01},'A':{p:'J',vr:0.05,hr:0.02}},
+  _b:[],_p:[],
+  vBonus(uid,amt,oid){const n=this.tree[uid];if(!n||!n.p)return;const e={type:'V',from:uid,to:n.p,rate:n.vr,bonus:Math.floor(amt*n.vr),oid,status:'pend'};this._p.push(e);},
+  hBonus(uid,amt,oid){const n=this.tree[uid];if(!n||!n.p)return;Object.entries(this.tree).filter(([id,x])=>x.p===n.p&&id!==uid).forEach(([sid])=>{const e={type:'H',from:uid,to:sid,rate:n.hr,bonus:Math.floor(amt*n.hr),oid,status:'pend'};this._p.push(e);});},
+  payout(){const p=this._p.filter(b=>b.status==='pend');if(!p.length)return{n:0};const s={};p.forEach(b=>{b.status='paid';b.paidAt=new Date().toISOString();this._b.push({...b});s[b.to]=(s[b.to]||0)+b.bonus;});/* Fix3: 只對 MA.db 中存在的 userId 存入錢包，確保 RE.tree key 與 MA.db key 格式一致 */Object.entries(s).filter(([uid])=>!!MA.db[uid]).forEach(([uid,t])=>WS.dep(uid,t,'bonus'));return{n:p.length,s};},
+  report(uid){const all=this._b.filter(b=>b.to===uid||b.from===uid);const p=this._p.filter(b=>b.to===uid&&b.status==='pend');return{month:new Date().toISOString().slice(0,7),earned:all.filter(b=>b.to===uid).reduce((s,b)=>s+b.bonus,0),pend:p.reduce((s,b)=>s+b.bonus,0),n:p.length,all};},
+  tree2(root){const b=(id,d)=>{const ch=Object.entries(this.tree).filter(([,n])=>n.p===id).map(([c])=>b(c,d+1));const mi=MA.info(id)||{name:id,level:'NORMAL'};const ords=OA.all(id);const rev=ords.filter(o=>o.status==='DONE').reduce((s,o)=>s+o.amount,0);return{id,d,name:mi.name||id,level:mi.level||'NORMAL',rev,cnt:ords.length,ch};};return b(root,0);},
+  tRev(n){return n.rev+n.ch.reduce((s,c)=>s+this.tRev(c),0);},
+};
+
+// ─── P1 PostgresDB + RedisCache ──────────────────────────
+const PG={async tx(fn){console.log('[PG] BEGIN');try{const r=await fn();console.log('[PG] COMMIT');return r;}catch(e){console.error('[PG] ROLLBACK',e.message);throw e;}},log(t){console.log('[PG]',t);}};
+const RC={_s:{},async set(k,v,ttl){this._s[k]={v,exp:Date.now()+(ttl||3600)*1000};console.log('[Redis] SET '+k);},async get(k){const d=this._s[k];return d&&Date.now()<d.exp?d.v:null;},async del(k){delete this._s[k];},keys(p){return Object.keys(this._s).filter(k=>k.startsWith(p));}};
+
+// ─── S3StorageService (AWS S3 模擬) ──────────────────────
+const S3={
+  BUCKETS:{prod:'brandmall-products',rep:'brandmall-reports',asset:'brandmall-assets'},
+  _store:{},
+  async presign(key,type,bucket){const url='https://'+bucket+'.s3.amazonaws.com/'+key+'?token=MOCK';this._store[bucket+'/'+key]={key,type,url,at:new Date().toISOString()};console.log('[S3] Presign:'+url);return{url,key,bucket};},
+  async uploadImg(pid){const key='products/'+pid+'/img-'+Date.now()+'.jpg';const r=await this.presign(key,'image/jpeg',this.BUCKETS.prod);const p=PA.db[Number(pid)];if(p){p.img='https://'+this.BUCKETS.prod+'.s3.amazonaws.com/'+key;console.log('[S3] 圖片更新:'+p.name);}return{...r,img:p?.img};},
+  async genReport(type,uid){const k='reports/'+uid+'/'+type+'-'+new Date().toISOString().slice(0,10)+'.'+(type==='excel'?'xlsx':'pdf');const r=await this.presign(k,'application/octet-stream',this.BUCKETS.rep);return{...r,size:Math.floor(Math.random()*500+50)+'KB',dl:'https://'+this.BUCKETS.rep+'.s3.amazonaws.com/'+k+'?dl=1'};},
+  stats(){const keys=Object.keys(this._store);return{total:keys.length,prod:keys.filter(k=>k.includes(this.BUCKETS.prod)).length,rep:keys.filter(k=>k.includes(this.BUCKETS.rep)).length,asset:keys.filter(k=>k.includes(this.BUCKETS.asset)).length};}
+};
+
+// ─── CouponEngine (折扣碼引擎) ────────────────────────────
+const CE={
+  db:{'WELCOME10':{code:'WELCOME10',type:'pct',val:10,min:0,max:1,used:0,desc:'新會員9折',lvl:null},'SAVE200':{code:'SAVE200',type:'fix',val:200,min:1000,max:999,used:0,desc:'滿千折200',lvl:null},'VIP85':{code:'VIP85',type:'pct',val:15,min:500,max:999,used:0,desc:'VIP額外折15%',lvl:'VIP'},'VVIP80':{code:'VVIP80',type:'pct',val:20,min:500,max:999,used:0,desc:'鑽石會員折20%',lvl:'VVIP'}},
+  calc(c,amt){if(c.type==='pct')return Math.round(amt*c.val/100);return Math.min(c.val,amt);},
+  validate(code,uid,amt,lvl){const c=this.db[(code||'').toUpperCase()];if(!c)return{ok:false,err:'折扣碼不存在'};if(c.used>=c.max)return{ok:false,err:'已達上限'};if(amt<c.min)return{ok:false,err:'未達最低消費NT$'+c.min};if(c.lvl&&c.lvl!==lvl)return{ok:false,err:'限'+c.lvl+'使用'};const disc=this.calc(c,amt);return{ok:true,c,disc,final:amt-disc,desc:c.desc};},
+  use(code,oid){const c=this.db[(code||'').toUpperCase()];if(c){c.used++;console.log('[Coupon] 使用:'+code+' 訂單:'+oid);}},
+  avail(lvl){return Object.values(this.db).filter(c=>!c.lvl||c.lvl===lvl);}
+};
+
+// ─── ComboPayment (組合付款) ──────────────────────────────
+const CP={
+  calc(uid,amt,coupon,walletUse,method,lvl){
+    let rem=amt;const rows=[];
+    let cr=null;
+    if(coupon){cr=CE.validate(coupon,uid,rem,lvl);if(cr.ok){rows.push({type:'coupon',label:'折扣碼 '+coupon,amt:-cr.disc,desc:cr.desc});rem-=cr.disc;}}
+    const bal=WS.bal(uid);const wAmt=Math.min(walletUse||0,bal,Math.floor(rem*0.5));
+    if(wAmt>0){rows.push({type:'wallet',label:'點數折抵',amt:-wAmt,desc:'餘'+bal+'Pt'});rem-=wAmt;}
+    if(rem>0)rows.push({type:'gw',label:method||'金流',amt:rem,desc:'最終付款'});
+    return{orig:amt,couponDisc:cr?.ok?cr.disc:0,walletDisc:wAmt,gwAmt:rem,save:amt-rem,rows,cr};
+  },
+  async exec(payload){
+    const{uid,oid,amount,coupon,walletUse,method,lvl,items}=payload;
+    const plan=this.calc(uid,amount,coupon,walletUse,method,lvl);
+    if(plan.walletDisc>0)WS.ded(uid,plan.walletDisc,oid);
+    if(coupon&&plan.cr?.ok)CE.use(coupon,oid);
+    if(plan.gwAmt>0){
+      const r=await PR.route({uid,orderId:oid,items,discountedTotal:plan.gwAmt,totalAmount:plan.gwAmt,payment:method});
+      return{...r,combo:plan,message:'組合付款完成｜節省NT$'+plan.save};
+    } else {
+      EB.pub(D.PC,{orderId:oid,transactionId:'COMBO-'+Date.now(),items,userId:uid,discountedTotal:0});
+      return{ok:true,provider:'Wallet',transactionId:'COMBO-'+Date.now(),combo:plan,message:'全額折抵完成'};
+    }
+  }
+};
+
+// ─── Payment Connectors ───────────────────────────────────
+const ECPay={async pay(p){await new Promise(r=>setTimeout(r,800));const tx='EC-'+Date.now();setTimeout(()=>EB.pub(D.PC,{orderId:p.orderId,transactionId:tx,items:p.items,userId:p.uid,discountedTotal:p.discountedTotal}),700);return{ok:true,provider:'ECPay',tx,message:'信用卡成功'};},async refund(oid){console.log('[ECPay] 退款:'+oid);}};
+const LP2={async pay(p){await new Promise(r=>setTimeout(r,700));const tx='LN-'+Date.now();setTimeout(()=>EB.pub(D.PC,{orderId:p.orderId,transactionId:tx,items:p.items,userId:p.uid,discountedTotal:p.discountedTotal}),800);return{ok:true,provider:'LINE Pay',tx,message:'LINE Pay 成功'};}};
+const ZC={calc(amt,m){const r=0.018;const t=amt*(1+m*r);return{monthly:Math.ceil(t/m),total:Math.ceil(t/m)*m,rate:r,months:m};},async pay(p){await new Promise(r=>setTimeout(r,900));const tx='ZC-'+Date.now();const c=this.calc(p.discountedTotal,p.installMonths||3);setTimeout(()=>EB.pub(D.PC,{orderId:p.orderId,transactionId:tx,items:p.items,userId:p.uid,discountedTotal:p.discountedTotal}),800);return{ok:true,provider:'ZeroCard',tx,installment:c,message:c.months+'期月付NT$'+c.monthly};}};
+const WPay={async pay(p){const bal=WS.bal(p.uid);const n=p.discountedTotal;if(bal<n)throw new Error('點數不足（需'+n+'Pt，餘'+bal+'Pt）');WS.ded(p.uid,n,p.orderId);const tx='WT-'+Date.now();EB.pub(D.PC,{orderId:p.orderId,transactionId:tx,items:p.items,userId:p.uid,discountedTotal:n});return{ok:true,provider:'Wallet',tx,message:'點數折抵NT$'+n+'成功'};}};
+const PR={async route(p){const m=p.payment||'';if(m.includes('ECPay')||m.includes('綠界'))return ECPay.pay({...p,orderId:p.orderId});if(m.includes('LINE Pay'))return LP2.pay({...p,orderId:p.orderId});if(m.includes('零卡'))return ZC.pay({...p,orderId:p.orderId});if(m.includes('錢包'))return WPay.pay({...p,orderId:p.orderId});return ECPay.pay({...p,orderId:p.orderId});}};
+
+// ─── Logistics ────────────────────────────────────────────
+const WH={_q:[],_lb:{},async push(order){const t={wid:'WH-'+Date.now(),oid:order.id,items:order.items,ship:order.ship,status:'PICK',at:new Date().toISOString()};this._q.push(t);EB.pub(D.WP,t);await new Promise(r=>setTimeout(r,800));const c=order.ship.includes('黑貓')?'黑貓':order.ship.includes('花藝')?'花藝':order.ship.includes('超商')?'超商':'黑貓';const p=c==='黑貓'?'TCT':c==='花藝'?'FLW':'CVS';const tid=p+'-'+Date.now();const lb={tid,carrier:c,oid:order.id,at:new Date().toISOString()};this._lb[order.id]=lb;EB.pub(D.LP,lb);return lb;},sync(m){Object.entries(m).forEach(([id,cnt])=>{const p=PA.db[Number(id)];if(p){p.stock=cnt;p.v++;}});},q(){return[...this._q];},lb(id){return this._lb[id];}};
+const CT={_t:{},start(p){if(!p||!p.tid){return;} /* Fix2: guard against undefined tid from empty SD payloads */ const ss=p.carrier==='花藝'?['🌷備料','📦冷鏈','🚗取件','✅送達']:p.carrier==='超商'?['📋成立','🏪進貨','🎁可取']:['📦收件','🔄轉運','🚚派送','✅完了'];let step=0;this._t[p.tid]=setInterval(()=>{if(step>=ss.length){clearInterval(this._t[p.tid]);return;}const st=ss[step++];EB.pub(D.SU,{tid:p.tid,status:st,carrier:p.carrier,uid:p.uid,oid:p.oid});if(step===ss.length)OA.done(p.oid,p.tx||'');},3000);}};
+/* 全台含外島門市資料（本島+澎湖+金門部分門市） [[1]] */
+const STORES=[
+  // ── 北部 ──
+  {id:'N01',name:'7-11 台北信義店',brand:'7-11',region:'台北市',area:'north'},
+  {id:'N02',name:'7-11 台北松山店',brand:'7-11',region:'台北市',area:'north'},
+  {id:'N03',name:'全家 台北大安店',brand:'全家',region:'台北市',area:'north'},
+  {id:'N04',name:'全家 台北中山店',brand:'全家',region:'台北市',area:'north'},
+  {id:'N05',name:'7-11 新北板橋店',brand:'7-11',region:'新北市',area:'north'},
+  {id:'N06',name:'全家 新北三重店',brand:'全家',region:'新北市',area:'north'},
+  {id:'N07',name:'7-11 桃園中壢店',brand:'7-11',region:'桃園市',area:'north'},
+  {id:'N08',name:'全家 新竹東區店',brand:'全家',region:'新竹市',area:'north'},
+  // ── 中部 ──
+  {id:'C01',name:'7-11 台中西屯店',brand:'7-11',region:'台中市',area:'central'},
+  {id:'C02',name:'全家 台中北區店',brand:'全家',region:'台中市',area:'central'},
+  {id:'C03',name:'7-11 彰化員林店',brand:'7-11',region:'彰化縣',area:'central'},
+  {id:'C04',name:'全家 南投中興店',brand:'全家',region:'南投縣',area:'central'},
+  // ── 南部 ──
+  {id:'S01',name:'7-11 台南中正店',brand:'7-11',region:'台南市',area:'south'},
+  {id:'S02',name:'7-11 台南成功店',brand:'7-11',region:'台南市',area:'south'},
+  {id:'S03',name:'全家 台南赤崁店',brand:'全家',region:'台南市',area:'south'},
+  {id:'S04',name:'全家 台南大學店',brand:'全家',region:'台南市',area:'south'},
+  {id:'S05',name:'7-11 高雄苓雅店',brand:'7-11',region:'高雄市',area:'south'},
+  {id:'S06',name:'全家 高雄前鎮店',brand:'全家',region:'高雄市',area:'south'},
+  {id:'S07',name:'7-11 屏東市區店',brand:'7-11',region:'屏東縣',area:'south'},
+  // ── 東部 ──
+  {id:'E01',name:'7-11 花蓮市區店',brand:'7-11',region:'花蓮縣',area:'east'},
+  {id:'E02',name:'全家 台東中正店',brand:'全家',region:'台東縣',area:'east'},
+  // ── 外島（澎湖/金門部分門市） ──
+  {id:'O01',name:'7-11 澎湖馬公店',brand:'7-11',region:'澎湖縣',area:'island'},
+  {id:'O02',name:'全家 澎湖中正店',brand:'全家',region:'澎湖縣',area:'island'},
+  {id:'O03',name:'7-11 金門金城店',brand:'7-11',region:'金門縣',area:'island'},
+];
+const AREA_LABELS={north:'北部',central:'中部',south:'南部',east:'東部',island:'外島'};
+
+const SLOTS=[{id:'AM',label:'上午 09:00~12:00',icon:'🌅'},{id:'PM',label:'下午 14:00~18:00',icon:'☀️'},{id:'EV',label:'晚間 18:00~21:00',icon:'🌆'}];
+
+// ─── Notify ────────────────────────────────────────────────
+const NS={async push(uid,txt){console.log('[LINE]→'+uid+':'+txt);EB.pub(D.PS,{channel:'LINE',to:uid,text:txt});},async sms(ph,txt){console.log('[SMS]→'+ph+':'+txt);EB.pub(D.SS,{phone:ph,text:txt});}};
+
+// ─── Admin APIs ───────────────────────────────────────────
+const AA={assets:[{id:1,title:'品牌主視覺 KV',type:'image',min:'NORMAL'},{id:2,title:'IG 文案包10篇',type:'text',min:'NORMAL'},{id:3,title:'開箱影片範本',type:'video',min:'VIP'},{id:4,title:'FB廣告素材',type:'image',min:'VIP'},{id:5,title:'品牌形象影片',type:'video',min:'VVIP'}],getAssets(uid){const l=MA.info(uid)?.tier?.v||'NORMAL';const o={NORMAL:0,VIP:1,VVIP:2};return this.assets.map(a=>({...a,ok:o[l]>=o[a.min]}));}};
+const SA={_a:[],reconcile(){const t=new Date().toISOString().slice(0,10);const ords=Object.values(OA._o).filter(o=>o.at?.slice(0,10)===t&&o.status==='DONE');const bp={};ords.forEach(o=>{const k=o.pay||'other';bp[k]=bp[k]||{n:0,t:0};bp[k].n++;bp[k].t+=o.amount;});return{date:t,total:ords.reduce((s,o)=>s+o.amount,0),bp,n:ords.length};},finReport(){const l=OA.ledger();const sales=l.filter(e=>e.type==='SALE').reduce((s,e)=>s+(e.c?.v||0),0);const ref=l.filter(e=>e.type==='REFUND').reduce((s,e)=>s+(e.d?.v||0),0);const cogs=l.filter(e=>e.type==='SHIP').reduce((s,e)=>s+(e.d?.v||0),0);return{month:new Date().toISOString().slice(0,7),sales,ref,net:sales-ref,cogs,gp:sales-ref-cogs,bonus:RE._b.reduce((s,b)=>s+b.bonus,0),tax:Math.round((sales-ref)*.05)};},ann(t,c){const a={id:Date.now(),t,c,at:new Date().toISOString()};this._a.unshift(a);return a;},anns(){return this._a;}};
+const RL={_l:{},_c:{},init(uid){const code=uid.toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,8);if(!this._l[code])this._l[code]={uid,code,url:'https://shop.brandmall.tw/r/'+code};if(!this._c[code])this._c[code]=[];return this._l[code];},click(code){if(!this._c[code])this._c[code]=[];this._c[code].push({at:new Date().toISOString(),conv:false});return this._c[code].length;},stats(uid){const code=uid.toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,8);this.init(uid);const cl=this._c[code]||[];const cv=cl.filter(c=>c.conv).length;return{code,url:this._l[code]?.url,total:cl.length,cv,rate:cl.length?((cv/cl.length)*100).toFixed(1)+'%':'0%'};}};
+
+// ─── Bootstrap ────────────────────────────────────────────
+let booted=false;
+function boot(){
+  if(booted)return;booted=true;
+  RL.init('J');
+  EB.sub(D.OC,async p=>{NS.push(p.uid,'📋訂單建立NT$'+(p.total||0));await RC.del('cart:'+p.uid);});
+  EB.sub(D.PC,async p=>{if(!p.items)return;await PG.tx(async()=>{const pts=p.items.reduce((s,i)=>s+(i.pts||0),0);WS.dep(p.userId,pts,'reward');EB.pub(D.PA,{uid:p.userId,pts,oid:p.orderId});RE.vBonus(p.userId,p.discountedTotal||p.totalAmount||0,p.orderId);RE.hBonus(p.userId,p.discountedTotal||p.totalAmount||0,p.orderId);});});
+  EB.sub(D.SD,async p=>{NS.sms('0912345678','出貨追蹤:'+p.tid);CT.start(p);});
+  EB.sub(D.COMP,async p=>{NS.push(p.uid,'✅訂單完成！');});
+  EB.sub(D.RR,p=>{PA.restore(p.items||[]);OA.refund(p.oid);});
+  EB.sub(D.MU,async p=>{NS.push(p.userId,'🎉升級'+p.badge+p.to);});
+  console.log('[Boot] BrandMall 完整版 就緒');
+}
+
+// ─── Sub-components ───────────────────────────────────────
+function PerfTab({uid}){
+  const [d,setD]=useState(null);
+  return(
+    <div className="space-y-3">
+      <button onClick={()=>setD(MA.perf(uid))} className="w-full bg-indigo-900 text-white py-2.5 rounded-xl text-sm font-medium">📈 載入業績</button>
+      {d&&(
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="bg-white rounded-xl p-3 border text-center"><p className="text-xs text-gray-400">本月營收</p><p className="text-lg font-bold text-indigo-900">NT${d.rev.toLocaleString()}</p><p className="text-xs text-gray-400">{d.cnt}筆</p></div>
+            <div className="bg-white rounded-xl p-3 border text-center"><p className="text-xs text-gray-400">平均客單</p><p className="text-lg font-bold text-green-600">NT${d.avg.toLocaleString()}</p><p className="text-xs text-gray-400">{d.level}</p></div>
+          </div>
+          {d.next&&(
+            <div className="bg-white rounded-xl p-4 border">
+              <div className="flex justify-between mb-2"><p className="text-sm font-medium text-gray-700">升等→{d.next}</p><span className="text-xs text-indigo-600 font-bold">{d.prog}%</span></div>
+              <div className="h-2 bg-gray-100 rounded-full"><div className="h-full bg-indigo-500 rounded-full" style={{width:d.prog+'%'}}/></div>
+              <p className="text-xs text-gray-400 mt-1">差NT${d.gap.toLocaleString()}</p>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TreeTab({uid}){
+  const [tree,setTree]=useState(null);
+  function Node({n,d}){
+    return(
+      <div style={{marginLeft:(d*14)+'px'}} className="mt-1.5">
+        <div className={'flex items-center gap-2 p-2 rounded-lg border text-xs '+(d===0?'bg-indigo-50 border-indigo-200':'bg-white border-gray-100')}>
+          <span>{d===0?'👑':d===1?'⭐':'👤'}</span>
+          <div className="flex-1 min-w-0"><p className="font-medium truncate">{n.name}</p><p className="text-gray-400">{n.level}·{n.cnt}筆·NT${n.rev.toLocaleString()}</p></div>
+        </div>
+        {n.ch.map(c=><Node key={c.id} n={c} d={d+1}/>)}
+      </div>
+    );
+  }
+  return(
+    <div className="space-y-3">
+      <button onClick={()=>setTree(RE.tree2(uid))} className="w-full bg-green-600 text-white py-2.5 rounded-xl text-sm font-medium">🌳 展開下線結構</button>
+      {tree&&(
+        <div className="bg-white rounded-xl p-3 border">
+          <div className="flex justify-between mb-3"><p className="text-sm font-bold">推薦樹</p><span className="text-xs bg-green-100 text-green-700 px-2 py-0.5 rounded-full">總NT${RE.tRev(tree).toLocaleString()}</span></div>
+          <div className="max-h-72 overflow-y-auto"><Node n={tree} d={0}/></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LinksTab({uid}){
+  const [st,setSt]=useState(()=>RL.stats(uid));
+  return(
+    <div className="bg-white rounded-xl p-4 border space-y-3">
+      <h3 className="font-bold text-gray-700">🔗 推廣連結統計</h3>
+      <div className="bg-gray-50 rounded-lg p-2 flex gap-2"><code className="flex-1 text-xs text-indigo-700 break-all">{st.url}</code><button onClick={()=>navigator.clipboard?.writeText(st.url||'')} className="bg-indigo-100 text-indigo-700 px-2 py-1 rounded text-xs">複製</button></div>
+      <div className="grid grid-cols-3 gap-2 text-center">
+        <div className="bg-blue-50 rounded-lg p-2"><p className="text-xs text-gray-400">點擊</p><p className="font-bold text-blue-600">{st.total}</p></div>
+        <div className="bg-green-50 rounded-lg p-2"><p className="text-xs text-gray-400">轉換</p><p className="font-bold text-green-600">{st.cv}</p></div>
+        <div className="bg-orange-50 rounded-lg p-2"><p className="text-xs text-gray-400">轉換率</p><p className="font-bold text-orange-600">{st.rate}</p></div>
+      </div>
+      <button onClick={()=>{RL.click(st.code);setSt(RL.stats(uid));}} className="w-full bg-gray-100 text-gray-700 py-2 rounded-lg text-xs">模擬點擊 +1</button>
+    </div>
+  );
+}
+
+function S3Tab({uid}){
+  const [stats,setStats]=useState(null);
+  const [dl,setDl]=useState(null);
+  return(
+    <div className="space-y-3">
+      <div className="bg-white rounded-xl p-4 border">
+        <h3 className="font-bold text-gray-700 mb-3">☁️ S3 儲存狀態</h3>
+        <button onClick={()=>setStats(S3.stats())} className="w-full bg-orange-500 text-white py-2 rounded-lg text-sm mb-3">載入統計</button>
+        {stats&&(
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            {[['總物件',stats.total],['商品圖',stats.prod],['報表',stats.rep],['素材',stats.asset]].map(([k,v])=>(
+              <div key={k} className="bg-orange-50 rounded-lg p-2 text-center"><p className="text-gray-400">{k}</p><p className="font-bold text-orange-600">{v}</p></div>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="bg-white rounded-xl p-4 border">
+        <h3 className="font-bold text-gray-700 mb-3">🖼️ 商品圖片上傳</h3>
+        <div className="space-y-2">
+          {PA.all(null).map(p=>(
+            <div key={p.id} className="flex items-center gap-2 text-xs">
+              <span className="flex-1 truncate text-gray-600">{p.name}</span>
+              <button onClick={async()=>{await S3.uploadImg(p.id);setStats(S3.stats());alert('✅ S3上傳成功');}} className="bg-blue-50 text-blue-700 px-2 py-1 rounded border border-blue-200 text-xs flex-shrink-0">上傳</button>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="bg-white rounded-xl p-4 border">
+        <h3 className="font-bold text-gray-700 mb-3">📊 報表下載</h3>
+        <div className="grid grid-cols-2 gap-2 mb-3">
+          {[['excel','📗 Excel'],['pdf','📕 PDF']].map(([t,l])=>(
+            <button key={t} onClick={async()=>{const r=await S3.genReport(t,uid);setDl(r);}} className="bg-gray-50 border rounded-lg p-3 text-xs text-center hover:bg-gray-100">{l}</button>
+          ))}
+        </div>
+        {dl&&(
+          <div className="bg-green-50 rounded-lg p-3 text-xs">
+            <p className="font-medium text-green-700">✅ 報表已產生（{dl.size}）</p>
+            <p className="text-gray-400 mt-1 break-all">{dl.key}</p>
+            <p className="text-gray-400 mt-0.5">Presigned URL 1小時有效·Glacier封存省60%成本</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AdminTab({uid}){
+  const [at,setAt]=useState('brand');
+  const [ords,setOrds]=useState([]);
+  const [rec,setRec]=useState(null);
+  const [fin,setFin]=useState(null);
+  const [txt,setTxt]=useState('');
+  const [anns,setAnns]=useState([]);
+  return(
+    <div className="space-y-3">
+      <div className="flex gap-2">
+        <button onClick={()=>setAt('brand')} className={'flex-1 py-2 rounded-xl text-sm font-medium '+(at==='brand'?'bg-indigo-900 text-white':'bg-gray-100')}>品牌主後台</button>
+        <button onClick={()=>setAt('super')} className={'flex-1 py-2 rounded-xl text-sm font-medium '+(at==='super'?'bg-indigo-900 text-white':'bg-gray-100')}>總公司後台</button>
+      </div>
+      {at==='brand'&&(
+        <div className="space-y-3">
+          <button onClick={()=>setOrds(OA.all(uid))} className="w-full bg-blue-50 text-blue-700 border border-blue-200 py-2 rounded-xl text-sm">📋 載入訂單</button>
+          {ords.length>0&&(
+            <div className="bg-white rounded-xl border overflow-hidden">
+              <div className="divide-y max-h-48 overflow-y-auto">
+                {ords.map((o,i)=>(
+                  <div key={i} className="p-3 flex items-center gap-2">
+                    <div className="flex-1 min-w-0"><p className="text-xs font-medium truncate">{o.id}</p><p className="text-xs text-gray-400">{o.status}·NT${o.amount?.toLocaleString()}</p></div>
+                    {o.status==='PENDING'&&<button onClick={()=>{OA.ship(o.id,'TCT-'+Date.now(),'黑貓');setOrds(OA.all(uid));}} className="bg-blue-500 text-white text-xs px-2 py-1 rounded">出貨</button>}
+                    {o.status!=='REFUND'&&<button onClick={()=>{EB.pub(D.RR,{oid:o.id,uid:o.userId,items:o.items,amount:o.amount});setOrds(OA.all(uid));}} className="bg-red-50 text-red-600 text-xs px-2 py-1 rounded border border-red-200">退貨</button>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {at==='super'&&(
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-2">
+            <button onClick={()=>setRec(SA.reconcile())} className="bg-white border rounded-xl p-3 text-left hover:shadow-sm"><p className="text-xl">💰</p><p className="text-sm font-medium">今日對帳</p></button>
+            <button onClick={()=>setFin(SA.finReport())} className="bg-white border rounded-xl p-3 text-left hover:shadow-sm"><p className="text-xl">📊</p><p className="text-sm font-medium">財務報表</p></button>
+            <button onClick={()=>{const r=RE.payout();alert('發放'+r.n+'筆返利');}} className="bg-green-600 text-white rounded-xl p-3 text-sm font-bold col-span-2">✅ 批次發放返利</button>
+          </div>
+          {rec&&(<div className="bg-white rounded-xl p-4 border"><p className="font-bold text-sm mb-2">💰 {rec.date}</p><div className="flex justify-between text-sm mb-2"><span>總交易</span><span className="font-bold text-indigo-700">NT${rec.total.toLocaleString()}</span></div>{Object.entries(rec.bp).map(([m,d])=>(<div key={m} className="flex justify-between text-xs text-gray-500 border-t pt-1 mt-1"><span>{m}</span><span>{d.n}筆·NT${d.t}</span></div>))}</div>)}
+          {fin&&(<div className="bg-white rounded-xl p-4 border"><p className="font-bold text-sm mb-2">📊 {fin.month}</p><div className="space-y-1 text-xs">{[['營收',fin.sales,'text-green-600'],['退款',fin.ref,'text-red-500'],['淨收',fin.net,'text-indigo-700'],['成本',fin.cogs,'text-gray-600'],['毛利',fin.gp,'text-green-700'],['稅',fin.tax,'text-gray-600']].map(([k,v,c])=>(<div key={k} className="flex justify-between"><span className="text-gray-400">{k}</span><span className={'font-medium '+c}>NT${v.toLocaleString()}</span></div>))}</div></div>)}
+          <div className="bg-white rounded-xl p-3 border">
+            <p className="text-xs font-bold text-gray-700 mb-2">📢 公告</p>
+            <div className="flex gap-2">
+              <input value={txt} onChange={e=>setTxt(e.target.value)} className="flex-1 border rounded-lg text-xs p-2" placeholder="公告內容..."/>
+              <button onClick={()=>{if(txt){SA.ann('公告',txt);setAnns(SA.anns());setTxt('');}}} className="bg-indigo-600 text-white text-xs px-3 rounded-lg">發布</button>
+            </div>
+            {anns.slice(0,3).map((a,i)=><p key={i} className="text-xs text-gray-500 border-l-2 border-indigo-300 pl-2 mt-1">{a.c}</p>)}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DBTab({uid,cart}){
+  const [keys,setKeys]=useState([]);
+  return(
+    <div className="space-y-3">
+      <div className="bg-white rounded-xl p-4 border">
+        <h3 className="font-bold text-gray-700 mb-3">🗄️ PostgreSQL</h3>
+        <div className="space-y-1.5 text-xs">{[['訂單',Object.keys(OA._o).length+'筆'],['帳本',OA.ledger().length+'筆'],['返利待發',RE._p.filter(b=>b.status==='pend').length+'筆']].map(([k,v])=>(<div key={k} className="flex justify-between"><span className="text-gray-500">{k}</span><span className="font-medium">{v}</span></div>))}</div>
+        <p className="text-xs text-gray-400 mt-2 border-t pt-2">Tables: members · orders · products · ledger · referral_tree</p>
+      </div>
+      <div className="bg-white rounded-xl p-4 border">
+        <h3 className="font-bold text-gray-700 mb-3">⚡ Redis</h3>
+        <div className="grid grid-cols-2 gap-2 mb-2">
+          <button onClick={async()=>{await RC.set('session:'+uid,'jwt',3600);setKeys(RC.keys(''));}} className="bg-blue-50 text-blue-700 text-xs py-2 rounded-lg border border-blue-200">模擬 Session</button>
+          <button onClick={async()=>{await RC.set('cart:'+uid,JSON.stringify(cart),86400);setKeys(RC.keys(''));}} className="bg-green-50 text-green-700 text-xs py-2 rounded-lg border border-green-200">同步購物車</button>
+        </div>
+        {keys.length>0&&<div className="max-h-24 overflow-y-auto space-y-0.5">{keys.map((k,i)=><p key={i} className="text-xs font-mono text-gray-400">{k}</p>)}</div>}
+      </div>
+    </div>
+  );
+}
+
+// ─── Main App ──────────────────────────────────────────────
+function App(){
+  const [tab,setTab]=useState('home');
+  const [cart,setCart]=useState([]);
+  const [ship,setShip]=useState('超商取貨 (7-11/全家)');
+  const [pay,setPay]=useState('LINE Pay 行動支付');
+  const [busy,setBusy]=useState(false);
+  const [msg,setMsg]=useState(null);
+  const [cat,setCat]=useState('全部');
+  const [sub,setSub]=useState('profile');
+  const [prods,setProds]=useState([]);
+  const [pricing,setPricing]=useState(null);
+  const [wlog,setWlog]=useState([]);
+  const [tlog,setTlog]=useState([]);
+  const [ledger,setLedger]=useState([]);
+  const [report,setReport]=useState(null);
+  const [wamt,setWamt]=useState('');
+  const [minfo,setMinfo]=useState(null);
+  const [umsg,setUmsg]=useState(null);
+  const [ords,setOrds]=useState([]);
+  const [ecType,setEcType]=useState('Credit');
+  const [instM,setInstM]=useState(3);
+  const [instCalc,setInstCalc]=useState(null);
+  const [wbal,setWbal]=useState(1250);
+  const [nlog,setNlog]=useState([]);
+  const [storeList]=useState(STORES);
+  const [selStore,setSelStore]=useState(null);
+  const [showMap,setShowMap]=useState(false);
+  const [storeBrand,setStoreBrand]=useState('全部');
+  const [storeArea,setStoreArea]=useState('all');
+  const [wq,setWq]=useState([]);
+  const [ddate,setDdate]=useState('');
+  const [dslot,setDslot]=useState('PM');
+  const [copied,setCopied]=useState(false);
+  // Coupon + Combo
+  const [coupon,setCoupon]=useState('');
+  const [cres,setCres]=useState(null);
+  const [walletUse,setWalletUse]=useState(0);
+  const [combo,setCombo]=useState(null);
+  // S3
+  const [s3st,setS3st]=useState(null);
+  const [s3dl,setS3dl]=useState(null);
+
+  const UID='J';
+  const minDate=new Date(Date.now()+86400000).toISOString().slice(0,10);
+
+  useEffect(()=>{
+    boot();
+    setProds(PA.all(null));
+    setMinfo(MA.info(UID));
+    setWbal(WS.bal(UID));
+    const fw=()=>{setWlog(WS.log(UID).slice(-20).reverse());setWbal(WS.bal(UID));};
+    const ft=e=>setTlog(p=>[e,...p].slice(0,30));
+    const fl=()=>setLedger(OA.ledger().slice(-10).reverse());
+    const fu=e=>{setUmsg('🎉升级！'+e.badge+e.to);setTimeout(()=>setUmsg(null),4000);setMinfo(MA.info(UID));};
+    const fw2=()=>setWq(WH.q().slice(-5).reverse());
+    const fn=e=>setNlog(p=>[(e.channel||'SMS')+'→'+(e.text||'').slice(0,30),...p].slice(0,10));
+    [D.WC,D.WW].forEach(ev=>EB.sub(ev,fw));
+    EB.sub(D.SU,ft);EB.sub(D.LD,fl);EB.sub(D.MU,fu);
+    [D.WP,D.LP].forEach(ev=>EB.sub(ev,fw2));
+    [D.SS,D.PS].forEach(ev=>EB.sub(ev,fn));
+    return()=>{[D.WC,D.WW].forEach(ev=>EB.unsub(ev,fw));EB.unsub(D.SU,ft);EB.unsub(D.LD,fl);EB.unsub(D.MU,fu);[D.WP,D.LP].forEach(ev=>EB.unsub(ev,fw2));[D.SS,D.PS].forEach(ev=>EB.unsub(ev,fn));};
+  },[]);
+
+  useEffect(()=>{
+    if(cart.length>0){setPricing(MA.calcPrice(UID,cart,PA.cd()));}
+    else setPricing(null);
+  },[cart]);
+
+  useEffect(()=>{
+    if(pay.includes('零卡')&&pricing)setInstCalc(ZC.calc(pricing.total,instM));
+    else setInstCalc(null);
+  },[pay,instM,pricing]);
+
+  useEffect(()=>{
+    if(pricing&&(coupon||walletUse>0)){
+      const ml=MA.info(UID)?.tier?.v||'NORMAL';
+      const plan=CP.calc(UID,pricing.total,coupon||null,walletUse,pay,ml);
+      setCombo(plan);
+      if(coupon&&plan.cr)setCres(plan.cr);
+    } else {setCombo(null);if(!coupon)setCres(null);}
+  },[pricing,coupon,walletUse,pay]);
+
+  const shown=PA.all(cat);
+  const add=p=>setCart(prev=>[...prev,{...p,v:PA.db[p.id]?.v||1}]);
+  const rm=i=>setCart(prev=>prev.filter((_,idx)=>idx!==i));
+
+  const checkout=async()=>{
+    setBusy(true);setMsg(null);
+    try{
+      PA.deduct(cart);setProds(PA.all(null));
+      const pr=MA.calcPrice(UID,cart,PA.cd());
+      const base={uid:UID,items:cart,totalAmount:cart.reduce((s,i)=>s+i.price,0),discountedTotal:pr.total,ship:ship,pay:pay,ecpayType:ecType,installMonths:instM,storeCode:selStore?.id||null}; /* Fix1: 統一欄位名稱為 ship/pay，與 OA._o 和 WH.push 保持一致 */
+      EB.pub(D.OC,{...base,total:pr.total});
+      const r=OA.create({uid:UID,items:cart,total:pr.total,ship,pay});
+      const enr={...base,orderId:r.orderId,uid:UID};
+      setMsg('💳 路由中...');
+      let res;
+      if(coupon||walletUse>0){
+        const ml=MA.info(UID)?.tier?.v||'NORMAL';
+        res=await CP.exec({...enr,amount:pr.total,coupon,walletUse,method:pay,lvl:ml,oid:r.orderId});
+      } else {
+        res=await PR.route({...enr,payment:pay});
+      }
+      if(!res.ok&&!res.success)throw new Error(res.message||'付款失敗');
+      setMsg('📦 倉庫中...');
+      const lb=await WH.push(OA.get(r.orderId));
+      OA.ship(r.orderId,lb.tid,lb.carrier);
+      EB.pub(D.SD,{...enr,tid:lb.tid,carrier:lb.carrier,oid:r.orderId,tx:res.tx||res.transactionId||''});
+      setOrds(OA.all(UID));setMinfo(MA.info(UID));
+      const savings=res.combo?'省NT$'+res.combo.save:'';
+      setMsg('✅ '+(res.message||'成功')+(savings?' | '+savings:'')+' | '+lb.tid);
+      setTimeout(()=>{setCart([]);setMsg(null);setTab('home');setCoupon('');setWalletUse(0);setCombo(null);setCres(null);},3500);
+    }catch(e){EB.pub(D.PF,{reason:e.message});setMsg('❌ '+e.message);}
+    finally{setBusy(false);}
+  };
+
+  const reqReturn=o=>{EB.pub(D.RR,{oid:o.id,uid:o.userId,items:o.items,amount:o.amount});setOrds(OA.all(UID));alert('退換貨：'+o.id);};
+  const doWith=()=>{const a=parseInt(wamt);if(!a||a<100){alert('最低100點');return;}WS.with(UID,a);setWamt('');};
+  const payout=()=>{const r=RE.payout();alert('發放'+r.n+'筆');};
+  const genReport=()=>setReport({...RE.report(UID),ledger:OA.ledger()});
+  const copy=()=>{navigator.clipboard?.writeText('https://shop.brandmall.tw/r/jane2026');setCopied(true);setTimeout(()=>setCopied(false),2000);};
+  const tier=minfo?.tier;
+  const livePoints=wlog.filter(e=>e.type==='dep').reduce((s,e)=>s+e.amount,0)-wlog.filter(e=>e.type!=='dep').reduce((s,e)=>s+e.amount,0)+(minfo?.points||1250);
+  const TABS=[{k:'profile',l:'推薦碼'},{k:'wallet',l:'💰 錢包'},{k:'orders',l:'📋 訂單'},{k:'track',l:'📦 追蹤'},{k:'ref',l:'🌐 返利'},{k:'ledger',l:'📒 帳本'},{k:'wh',l:'🏭 倉庫'},{k:'notify',l:'📡 通知'},{k:'perf',l:'📈 業績'},{k:'tree',l:'🌳 下線'},{k:'links',l:'🔗 推廣'},{k:'assets',l:'🎨 素材'},{k:'admin',l:'⚙️ 後台'},{k:'db',l:'🗄️ DB'},{k:'s3',l:'☁️ S3'}];
+
+  return(
+    <div className="min-h-screen bg-gray-50 flex flex-col">
+      <header className="bg-white shadow-sm sticky top-0 z-10">
+        <div className="max-w-md mx-auto px-4 h-16 flex items-center justify-between">
+          <h1 className="text-xl font-bold tracking-wider text-indigo-900">BRAND<span className="font-light">MALL</span></h1>
+          <button onClick={()=>setTab('cart')} className="relative p-2 hover:bg-gray-100 rounded-full">
+            <span className="text-2xl">🛒</span>
+            {cart.length>0&&<span className="absolute top-0 right-0 bg-red-500 text-white text-xs w-5 h-5 flex items-center justify-center rounded-full">{cart.length}</span>}
+          </button>
+        </div>
+        {umsg&&<div className="bg-yellow-400 text-yellow-900 text-center text-sm font-bold py-2 ap">{umsg}</div>}
+      </header>
+
+      <main className="flex-1 w-full max-w-md mx-auto bg-white shadow-lg overflow-y-auto" style={{paddingBottom:'5rem'}}>
+
+        {/* 首頁 */}
+        {tab==='home'&&(
+          <div className="p-4 space-y-4">
+            <div className="bg-indigo-50 p-4 rounded-xl border border-indigo-100 flex items-center justify-between">
+              <div>
+                <p className="text-sm text-indigo-600 font-medium">專屬分級折扣</p>
+                <p className="font-bold text-indigo-900">{tier?.b} {tier?.n} · {tier?.ds||'全館9折'}</p>
+                <p className="text-xs text-indigo-400 mt-0.5">累積消費 NT${minfo?.spend?.toLocaleString()}</p>
+              </div>
+              <div className="text-right text-xs text-indigo-400"><p>VIP 萬元以上</p><p>VVIP 五萬以上</p></div>
+            </div>
+            <div className="flex gap-2 overflow-x-auto pb-1 sx">
+              {['全部','花藝','水晶','保健品'].map(c=>(
+                <button key={c} onClick={()=>setCat(c)} className={'px-4 py-1.5 rounded-full text-sm font-medium whitespace-nowrap '+(cat===c?'bg-indigo-900 text-white':'bg-gray-100 hover:bg-indigo-100')}>{c}</button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              {shown.map(p=>{
+                const cd=PA.cd()[p.cat]||1;const md=MA.disc(UID);const d=Math.min(cd,md);const fp=Math.round(p.price*d);
+                return(
+                  <div key={p.id} className="border border-gray-100 rounded-xl overflow-hidden hover:shadow-md bg-white flex flex-col">
+                    <div className="relative bg-gray-200" style={{paddingTop:'100%'}}>
+                      <img src={p.img} alt={p.name} className="absolute inset-0 w-full h-full object-cover" onError={e=>e.target.style.display='none'}/>
+                      <span className="absolute top-2 left-2 bg-white text-xs px-2 py-0.5 rounded shadow-sm text-gray-600">{p.cat}</span>
+                      {d<1&&<span className="absolute top-2 right-2 bg-red-500 text-white text-xs px-1.5 py-0.5 rounded">{(d*10).toFixed(1)}折</span>}
+                      {p.stock===0&&<div className="absolute inset-0 bg-black bg-opacity-40 flex items-center justify-center"><span className="text-white text-sm font-bold">已售完</span></div>}
+                    </div>
+                    <div className="p-3 flex flex-col flex-1">
+                      <h3 className="text-sm font-medium text-gray-900 sh">{p.name}</h3>
+                      <div className="mt-auto pt-2">
+                        {d<1&&<span className="text-xs text-gray-400 line-through block">NT${p.price.toLocaleString()}</span>}
+                        <p className={'text-base font-bold '+(d<1?'text-red-600':'')}>NT${fp.toLocaleString()}</p>
+                        <p className="text-xs text-orange-500">回饋{p.pts}點·庫存{p.stock}</p>
+                      </div>
+                      <button onClick={()=>add(p)} disabled={p.stock===0} className={'mt-2 w-full text-white text-sm py-2 rounded-lg font-medium '+(p.stock===0?'bg-gray-300 cursor-not-allowed':'bg-indigo-900 hover:bg-indigo-800')}>
+                        {p.stock===0?'已售完':'加入購物車'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* 購物車 */}
+        {tab==='cart'&&(
+          <div className="p-4 space-y-4">
+            <h2 className="text-lg font-bold border-b pb-2">購物車 ({cart.length})</h2>
+            {cart.length===0?(
+              <div className="text-center py-16 text-gray-400"><p className="text-5xl mb-3">🛒</p><p>購物車是空的</p><button onClick={()=>setTab('home')} className="mt-4 text-indigo-600 font-medium">去逛逛</button></div>
+            ):(
+              <div className="space-y-4">
+                {cart.map((item,idx)=>(
+                  <div key={idx} className="flex gap-3 bg-gray-50 p-3 rounded-xl">
+                    <img src={item.img} alt={item.name} className="w-20 h-20 rounded-lg object-cover"/>
+                    <div className="flex-1">
+                      <h4 className="text-sm font-medium">{item.name}</h4>
+                      <p className="text-xs text-gray-400">NT${item.price.toLocaleString()}</p>
+                      {pricing&&<p className="text-sm font-bold text-red-600">折後 NT${pricing.rows[idx]?.final?.toLocaleString()}</p>}
+                      <button onClick={()=>rm(idx)} className="text-xs text-red-500 mt-1">移除</button>
+                    </div>
+                  </div>
+                ))}
+
+                {/* 物流 */}
+                <div className="bg-white border rounded-xl p-4 space-y-2 shadow-sm">
+                  <p className="font-medium text-sm text-gray-500">📦 物流方式</p>
+                  <select value={ship} onChange={e=>{setShip(e.target.value);setSelStore(null);setStoreBrand('全部');setStoreArea('all');}} className="w-full border border-gray-200 rounded-lg text-sm p-2 bg-gray-50">
+                    <option>超商取貨 (7-11/全家)</option>
+                    <option>黑貓/新竹 宅配到府</option>
+                    <option>花藝專送 (溫控冷鏈)</option>
+                  </select>
+                  {ship.includes('超商')&&(
+                    <div className="space-y-2">
+                      {!showMap?(
+                        <button onClick={()=>setShowMap(true)} className="w-full border border-indigo-200 bg-indigo-50 rounded-lg py-2 text-sm text-indigo-700">
+                          {selStore?('✅ ['+selStore.region+'] '+selStore.brand+' '+selStore.name):'🗺️ 選擇取貨門市（含外島）'}
+                        </button>
+                      ):(
+                        <div className="border rounded-xl overflow-hidden">
+                          <div className="bg-indigo-900 text-white px-3 py-2 text-xs flex justify-between items-center"><span>📍 選擇取貨門市（全台含外島）</span><button onClick={()=>setShowMap(false)} className="text-white opacity-70 hover:opacity-100">✕</button></div>
+                          {/* 步驟1：品牌篩選 */}
+                          <div className="flex gap-1.5 p-2 bg-gray-50 border-b">
+                            {['全部','7-11','全家'].map(b=>(
+                              <button key={b} onClick={()=>setStoreBrand(b)}
+                                className={'flex-1 py-1 rounded-lg text-xs font-medium '+(storeBrand===b?'bg-indigo-600 text-white':'bg-white border border-gray-200 text-gray-600')}>
+                                {b}
+                              </button>
+                            ))}
+                          </div>
+                          {/* 步驟2：區域選擇 */}
+                          <div className="flex gap-1 p-2 overflow-x-auto sx bg-gray-50 border-b">
+                            {['all',...Object.keys(AREA_LABELS)].map(a=>(
+                              <button key={a} onClick={()=>setStoreArea(a)}
+                                className={'flex-shrink-0 px-2.5 py-1 rounded-full text-xs font-medium '+(storeArea===a?'bg-indigo-600 text-white':'bg-white border border-gray-200 text-gray-600')}>
+                                {a==='all'?'全部':AREA_LABELS[a]}
+                              </button>
+                            ))}
+                          </div>
+                          {/* 步驟3：門市清單 */}
+                          <div className="max-h-48 overflow-y-auto divide-y">
+                            {STORES.filter(s=>(storeBrand==='全部'||s.brand===storeBrand)&&(storeArea==='all'||s.area===storeArea)).map(s=>(
+                              <div key={s.id} onClick={()=>{setSelStore(s);setShowMap(false);}}
+                                className={'p-2.5 cursor-pointer hover:bg-indigo-50 '+(selStore?.id===s.id?'bg-indigo-50':'')}>
+                                <div className="flex justify-between text-sm">
+                                  <div>
+                                    <span className="font-medium">{s.brand} {s.name}</span>
+                                    <span className="text-xs text-gray-400 ml-1.5">[{s.region}]</span>
+                                  </div>
+                                  <span className="text-indigo-500 text-xs flex-shrink-0">選擇</span>
+                                </div>
+                              </div>
+                            ))}
+                            {STORES.filter(s=>(storeBrand==='全部'||s.brand===storeBrand)&&(storeArea==='all'||s.area===storeArea)).length===0&&(
+                              <p className="text-center text-xs text-gray-400 py-4">此區域暫無該品牌門市</p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {ship.includes('花藝')&&(
+                    <div className="space-y-2">
+                      <input type="date" value={ddate} onChange={e=>setDdate(e.target.value)} min={minDate} className="w-full border border-gray-200 rounded-lg text-sm p-2"/>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {SLOTS.map(sl=>(
+                          <button key={sl.id} onClick={()=>setDslot(sl.id)} className={'p-2 rounded-lg text-xs border text-center '+(dslot===sl.id?'border-pink-400 bg-pink-50 text-pink-700':'border-gray-200')}>
+                            <div>{sl.icon}</div><div className="text-gray-500">{sl.label.split(' ')[1]}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 金流 */}
+                <div className="bg-white border rounded-xl p-4 space-y-2 shadow-sm">
+                  <p className="font-medium text-sm text-gray-500">💳 金流方式</p>
+                  <select value={pay} onChange={e=>setPay(e.target.value)} className="w-full border border-gray-200 rounded-lg text-sm p-2 bg-gray-50">
+                    <option>LINE Pay 行動支付</option>
+                    <option>綠界 ECPay (信用卡/ATM)</option>
+                    <option>零卡分期 (無卡分期)</option>
+                    <option>內部錢包點數折抵</option>
+                  </select>
+                  {pay.includes('ECPay')&&(
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {[['Credit','💳 信用卡'],['ATM','🏧 ATM'],['CVS','🏪 超商']].map(([v,l])=>(
+                        <button key={v} onClick={()=>setEcType(v)} className={'py-2 rounded-lg text-xs border '+(ecType===v?'border-green-500 bg-green-50 text-green-700':'border-gray-200')}>{l}</button>
+                      ))}
+                    </div>
+                  )}
+                  {pay.includes('零卡')&&instCalc&&(
+                    <div className="bg-orange-50 rounded-xl p-3 space-y-2">
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {[3,6,12].map(m=>(
+                          <button key={m} onClick={()=>setInstM(m)} className={'py-1.5 rounded-lg text-xs border '+(instM===m?'border-orange-500 bg-orange-100 text-orange-700':'border-gray-200')}>{m}期</button>
+                        ))}
+                      </div>
+                      <div className="text-xs space-y-1"><div className="flex justify-between"><span>每月</span><span className="font-bold text-orange-600">NT${instCalc.monthly.toLocaleString()}</span></div><div className="flex justify-between text-gray-400"><span>總計</span><span>NT${instCalc.total.toLocaleString()}</span></div></div>
+                    </div>
+                  )}
+                  {pay.includes('錢包')&&(
+                    <div className={'rounded-lg p-2.5 text-xs '+(pricing&&wbal<pricing.total?'bg-red-50 text-red-600':'bg-blue-50 text-blue-700')}>
+                      💰 餘額：{wbal.toLocaleString()} Pt
+                      {pricing&&wbal<pricing.total&&<span className="block mt-0.5">⚠️ 不足，需{pricing.total}Pt</span>}
+                    </div>
+                  )}
+                </div>
+
+                {/* 折扣碼 & 組合付款 */}
+                <div className="bg-white border rounded-xl p-4 space-y-3 shadow-sm">
+                  <p className="font-medium text-sm text-gray-600">🎟️ 折扣碼 & 組合折抵</p>
+                  <div className="flex gap-2">
+                    <input value={coupon} onChange={e=>{setCoupon(e.target.value.toUpperCase());setCres(null);}} placeholder="輸入折扣碼" className="flex-1 border border-gray-200 rounded-lg text-sm p-2 uppercase"/>
+                    <button onClick={()=>{if(pricing){const ml=MA.info(UID)?.tier?.v||'NORMAL';setCres(CE.validate(coupon,UID,pricing.total,ml));}}} className="bg-indigo-600 text-white px-3 py-2 rounded-lg text-xs font-medium">驗證</button>
+                  </div>
+                  {cres&&(
+                    <div className={'rounded-lg p-2 text-xs '+(cres.ok?'bg-green-50 border border-green-200 text-green-700':'bg-red-50 border border-red-200 text-red-600')}>
+                      {cres.ok?('✅ '+cres.desc+' | 折NT$'+cres.disc):('❌ '+cres.err)}
+                    </div>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <p className="text-xs text-gray-500 flex-shrink-0">點數折抵：</p>
+                    <input type="number" value={walletUse} onChange={e=>setWalletUse(Math.max(0,parseInt(e.target.value)||0))} className="w-20 border border-gray-200 rounded-lg text-sm p-1.5"/>
+                    <p className="text-xs text-gray-400">Pt（餘{wbal}Pt）</p>
+                  </div>
+                  {combo&&combo.rows.length>0&&(
+                    <div className="bg-gray-50 rounded-lg p-3 space-y-1.5">
+                      <p className="text-xs font-medium text-gray-600">組合試算：</p>
+                      {combo.rows.map((r,i)=>(
+                        <div key={i} className={'flex justify-between text-xs '+(r.amt<0?'text-green-600':'text-gray-700')}>
+                          <span>{r.label}</span><span className="font-medium">{r.amt<0?('-NT$'+Math.abs(r.amt)):('NT$'+r.amt)}</span>
+                        </div>
+                      ))}
+                      <div className="border-t pt-1.5 flex justify-between text-sm font-bold"><span>省下</span><span className="text-green-600">NT${combo.save.toLocaleString()}</span></div>
+                    </div>
+                  )}
+                  <p className="text-xs text-gray-400">可用：{CE.avail(MA.info(UID)?.tier?.v||'NORMAL').map(c=>c.code).join('、')}</p>
+                </div>
+
+                {/* 金額 */}
+                {pricing&&(
+                  <div className="border-t pt-3 space-y-1.5">
+                    <div className="flex justify-between text-sm text-gray-500"><span>原始總額</span><span>NT${pricing.orig.toLocaleString()}</span></div>
+                    <div className="flex justify-between text-sm text-green-600"><span>折扣優惠</span><span>-NT${(pricing.orig-pricing.total).toLocaleString()}</span></div>
+                    {combo&&combo.save>0&&<div className="flex justify-between text-sm text-blue-600"><span>折扣碼+點數</span><span>-NT${combo.save.toLocaleString()}</span></div>}
+                    <div className="flex justify-between text-lg font-bold pt-1 border-t"><span>實付</span><span className="text-red-600">NT${(combo?combo.gwAmt:pricing.total).toLocaleString()}</span></div>
+                  </div>
+                )}
+                {msg&&<div className="p-3 bg-indigo-50 text-indigo-800 rounded-xl text-center text-sm font-medium ap border border-indigo-100">{msg}</div>}
+                <button onClick={checkout} disabled={busy||msg!==null||(pay.includes('錢包')&&pricing&&wbal<pricing.total)}
+                  className={'w-full text-white font-bold py-3.5 rounded-xl flex justify-center items-center gap-2 shadow-md '+(busy?'bg-indigo-300 cursor-not-allowed':(pay.includes('錢包')&&pricing&&wbal<pricing.total)?'bg-gray-300 cursor-not-allowed':'bg-indigo-900 hover:bg-indigo-800')}>
+                  {busy?'處理中...':'確認結帳 →'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 會員中心 */}
+        {tab==='profile'&&(
+          <div className="p-4 space-y-4 bg-gray-50 min-h-full">
+            <div className="bg-indigo-900 text-white rounded-2xl p-5 shadow-lg overflow-hidden relative">
+              <div className="absolute top-0 right-0 w-28 h-28 bg-white opacity-5 rounded-full" style={{margin:'-1.5rem -1.5rem 0 0'}}/>
+              <div className="flex items-center gap-3 mb-4 relative z-10">
+                <div className="w-14 h-14 bg-indigo-200 rounded-full flex items-center justify-center text-indigo-900 font-bold text-xl border-2 border-white">{tier?.b||'😊'}</div>
+                <div><h2 className="text-lg font-bold">{minfo?.name||'Jane'}</h2><p className="text-indigo-200 text-sm">{tier?.n}</p><p className="text-indigo-300 text-xs">{tier?.ds}</p></div>
+              </div>
+              <div className="grid grid-cols-3 gap-2 pt-3 border-t border-indigo-700 relative z-10 text-center">
+                <div><p className="text-indigo-200 text-xs">點數</p><p className="font-bold">{livePoints.toLocaleString()}Pt</p></div>
+                <div><p className="text-indigo-200 text-xs">折扣</p><p className="font-bold">{tier?((1-tier.d)*100).toFixed(0)+'%OFF':'10%OFF'}</p></div>
+                <div><p className="text-indigo-200 text-xs">推薦人數</p><p className="font-bold">{minfo?.refCount||0}人</p></div>
+              </div>
+            </div>
+
+            <div className="flex gap-1 overflow-x-auto sx bg-gray-100 rounded-xl p-1">
+              {TABS.map(t=>(
+                <button key={t.k} onClick={()=>setSub(t.k)} className={'flex-shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium '+(sub===t.k?'bg-white text-indigo-900 shadow':'text-gray-500')}>{t.l}</button>
+              ))}
+            </div>
+
+            {sub==='profile'&&(
+              <div className="bg-white rounded-2xl p-5 shadow-sm border border-gray-100">
+                <h3 className="font-bold text-gray-800 mb-3">🎁 推薦碼</h3>
+                <p className="text-sm text-gray-500 mb-3">垂直5%+同級2%，月度發放</p>
+                <div className="flex items-center gap-2 bg-gray-50 p-2 rounded-lg border">
+                  <code className="flex-1 text-center font-mono text-indigo-900 font-bold">JANE2026</code>
+                  <button onClick={copy} className="bg-indigo-100 text-indigo-700 px-3 py-2 rounded-md text-sm">{copied?'✅':'複製'}</button>
+                </div>
+              </div>
+            )}
+
+            {sub==='wallet'&&(
+              <div className="space-y-3">
+                <div className="bg-white rounded-xl p-4 border"><h3 className="font-bold text-gray-700 mb-2">🏦 提領申請</h3><div className="flex gap-2"><input type="number" value={wamt} onChange={e=>setWamt(e.target.value)} placeholder="最低100點" className="flex-1 border border-gray-200 rounded-lg text-sm p-2"/><button onClick={doWith} className="bg-indigo-900 text-white px-4 py-2 rounded-lg text-sm">申請</button></div></div>
+                <div className="bg-white rounded-xl p-4 border"><h3 className="font-bold text-gray-700 mb-2">📒 明細</h3>{wlog.length===0?<p className="text-sm text-gray-400 text-center py-4">尚無記錄</p>:<div className="space-y-1.5 max-h-48 overflow-y-auto">{wlog.map((e,i)=>(<div key={i} className="flex justify-between text-xs border-b pb-1"><span>{e.type==='dep'?'💰':e.type==='ded'?'🛒':'🏦'} {e.src||e.oid||e.type}</span><span className={e.type==='dep'?'text-green-600':'text-red-500'}>{e.type==='dep'?'+':'-'}{e.amount}Pt</span></div>))}</div>}</div>
+              </div>
+            )}
+
+            {sub==='orders'&&(
+              <div className="space-y-3">
+                {ords.length===0?(<div className="text-center py-12 text-gray-400"><p className="text-4xl mb-2">📋</p><p className="text-sm">尚無訂單</p></div>):ords.map((o,i)=>(
+                  <div key={i} className="bg-white rounded-xl p-4 border">
+                    <div className="flex justify-between items-start mb-2">
+                      <div><p className="text-xs text-gray-400">{o.id}</p><p className="text-sm font-medium">{o.items?.map(it=>it.name).join('、')}</p>{o.tid&&<p className="text-xs text-indigo-500">追蹤：{o.tid}</p>}</div>
+                      <span className={'text-xs px-2 py-0.5 rounded-full font-medium '+(o.status==='DONE'?'bg-green-100 text-green-700':o.status==='REFUND'?'bg-red-100 text-red-600':o.status==='SHIPPED'?'bg-blue-100 text-blue-700':'bg-yellow-100 text-yellow-700')}>{o.status}</span>
+                    </div>
+                    <div className="flex justify-between items-center mt-2"><p className="text-sm font-bold text-indigo-900">NT${o.amount?.toLocaleString()}</p>{o.status!=='REFUND'&&<button onClick={()=>reqReturn(o)} className="bg-red-50 text-red-600 text-xs px-3 py-1.5 rounded-lg border border-red-200">退換貨</button>}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {sub==='track'&&(
+              <div className="bg-white rounded-xl p-4 border"><h3 className="font-bold text-gray-700 mb-3">📦 貨態追蹤</h3>{tlog.length===0?<div className="text-center py-8 text-gray-400"><p className="text-3xl mb-2">📦</p><p className="text-sm">結帳後自動追蹤</p></div>:<div className="space-y-2 max-h-64 overflow-y-auto">{tlog.map((e,i)=>(<div key={i} className="flex items-start gap-2 py-1.5 border-b text-xs"><span className={'w-2 h-2 rounded-full flex-shrink-0 mt-1 '+(e.status?.includes('✅')?'bg-green-500':'bg-indigo-400')}/><div><p className="text-gray-400 truncate">{e.tid}</p><p className={'font-medium '+(e.status?.includes('✅')?'text-green-600':'text-indigo-700')}>{e.status}</p></div></div>))}</div>}</div>
+            )}
+
+            {sub==='ref'&&(
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-3"><button onClick={payout} className="bg-green-600 text-white font-medium py-2.5 rounded-xl text-sm">💸 月度發放</button><button onClick={genReport} className="bg-indigo-900 text-white font-medium py-2.5 rounded-xl text-sm">📊 報表</button></div>
+                {report&&(<div className="bg-white rounded-xl p-4 border space-y-2"><p className="font-bold text-gray-700">{report.month}</p><div className="grid grid-cols-2 gap-2"><div className="bg-green-50 p-2 rounded-lg text-center"><p className="text-xs text-gray-400">已收</p><p className="font-bold text-green-600">{report.earned}Pt</p></div><div className="bg-orange-50 p-2 rounded-lg text-center"><p className="text-xs text-gray-400">待發</p><p className="font-bold text-orange-600">{report.pend}Pt</p></div></div><div className="border-t pt-2 max-h-40 overflow-y-auto space-y-1">{report.all.map((d,i)=>(<div key={i} className="flex justify-between text-xs text-gray-600"><span>{d.type==='V'?'⬆️ 垂直':'↔️ 同級'} ← {d.from}</span><span className={d.status==='paid'?'text-green-600':'text-orange-500'}>+{d.bonus}Pt {d.status==='paid'?'✓':''}</span></div>))}</div></div>)}
+              </div>
+            )}
+
+            {sub==='ledger'&&(
+              <div className="bg-white rounded-xl p-4 border"><h3 className="font-bold text-gray-700 mb-3">📒 記帳分錄</h3>{ledger.length===0?<div className="text-center py-8 text-gray-400"><p>結帳後自動寫入</p></div>:<div className="space-y-2 max-h-80 overflow-y-auto">{ledger.map((e,i)=>(<div key={i} className="text-xs border-b pb-2"><div className="flex justify-between mb-0.5"><span className="font-medium">{e.id}</span><span className="text-gray-400">{e.type}</span></div><div className="grid grid-cols-2 gap-1 text-gray-500"><span>借：{e.d?.a}</span><span className="text-right">NT${e.d?.v?.toLocaleString()}</span><span>貸：{e.c?.a}</span><span className="text-right text-green-600">NT${e.c?.v?.toLocaleString()}</span></div><p className="text-gray-400 mt-0.5">{e.n}</p></div>))}</div>}</div>
+            )}
+
+            {sub==='wh'&&(
+              <div className="space-y-3">
+                <div className="bg-white rounded-xl p-4 border"><h3 className="font-bold text-gray-700 mb-3">🏭 倉庫佇列</h3>{wq.length===0?<div className="text-center py-8 text-gray-400"><p>結帳後自動推送</p></div>:<div className="space-y-2">{wq.map((t,i)=>(<div key={i} className="bg-gray-50 rounded-lg p-3 text-xs"><div className="flex justify-between mb-1"><span className="font-medium">{t.wid||t.tid}</span><span className={'px-2 py-0.5 rounded-full '+(t.status==='PICK'?'bg-yellow-100 text-yellow-700':'bg-blue-100 text-blue-700')}>{t.status||'完成'}</span></div>{t.carrier&&<p className="text-indigo-500">{t.carrier} | {t.tid}</p>}</div>))}</div>}</div>
+                <div className="bg-white rounded-xl p-4 border"><button onClick={()=>{WH.sync({1:14,3:49});setProds(PA.all(null));}} className="w-full bg-blue-600 text-white py-2 rounded-lg text-sm">🔄 庫存同步</button></div>
+              </div>
+            )}
+
+            {sub==='notify'&&(
+              <div className="bg-white rounded-xl p-4 border"><h3 className="font-bold text-gray-700 mb-3">📡 通知記錄</h3>{nlog.length===0?<div className="text-center py-8 text-gray-400"><p>結帳後自動觸發</p></div>:<div className="space-y-1.5 max-h-48 overflow-y-auto">{nlog.map((n,i)=>(<div key={i} className="flex items-start gap-2 text-xs bg-gray-50 rounded-lg p-2"><span>{n.startsWith('LINE')?'📲':'📱'}</span><span className="text-gray-600 break-all">{n}</span></div>))}</div>}<div className="mt-3 pt-3 border-t text-xs text-gray-400 space-y-1"><p>LINE：https://api.line.me/v2/bot/message/push</p><p>SMS：https://smexpress.mitake.com.tw:9602</p></div></div>
+            )}
+
+            {sub==='perf'&&<PerfTab uid={UID}/>}
+            {sub==='tree'&&<TreeTab uid={UID}/>}
+            {sub==='links'&&<LinksTab uid={UID}/>}
+
+            {sub==='assets'&&(
+              <div className="space-y-3">
+                <p className="text-xs text-gray-500 text-center">{tier?.n} · {tier?.ds}</p>
+                {AA.getAssets(UID).map(a=>(
+                  <div key={a.id} className={'flex items-center gap-3 p-3 rounded-xl border '+(a.ok?'bg-white border-gray-100':'bg-gray-50 opacity-60')}>
+                    <span className="text-2xl">{a.type==='image'?'🖼️':a.type==='video'?'🎬':'📝'}</span>
+                    <div className="flex-1 min-w-0"><p className="text-sm font-medium truncate">{a.title}</p><p className="text-xs text-gray-400">需{a.min}</p></div>
+                    {a.ok?<button className="bg-indigo-100 text-indigo-700 text-xs px-3 py-1.5 rounded-lg">下載</button>:<span className="text-xs text-gray-400">🔒</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {sub==='admin'&&<AdminTab uid={UID}/>}
+            {sub==='db'&&<DBTab uid={UID} cart={cart}/>}
+
+            {sub==='s3'&&(
+              <div className="space-y-3">
+                <div className="bg-white rounded-xl p-4 border">
+                  <h3 className="font-bold text-gray-700 mb-3">☁️ S3 統計</h3>
+                  <button onClick={()=>setS3st(S3.stats())} className="w-full bg-orange-500 text-white py-2 rounded-lg text-sm mb-3">載入統計</button>
+                  {s3st&&<div className="grid grid-cols-2 gap-2 text-xs">{[['總物件',s3st.total],['商品圖',s3st.prod],['報表',s3st.rep],['素材',s3st.asset]].map(([k,v])=>(<div key={k} className="bg-orange-50 rounded-lg p-2 text-center"><p className="text-gray-400">{k}</p><p className="font-bold text-orange-600">{v}</p></div>))}</div>}
+                </div>
+                <div className="bg-white rounded-xl p-4 border">
+                  <h3 className="font-bold text-gray-700 mb-3">🖼️ 商品圖片上傳</h3>
+                  <div className="space-y-2">{PA.all(null).map(p=>(<div key={p.id} className="flex items-center gap-2 text-xs"><span className="flex-1 truncate text-gray-600">{p.name}</span><button onClick={async()=>{await S3.uploadImg(p.id);setS3st(S3.stats());alert('✅ S3上傳成功');}} className="bg-blue-50 text-blue-700 px-2 py-1 rounded border border-blue-200 flex-shrink-0">上傳</button></div>))}</div>
+                </div>
+                <div className="bg-white rounded-xl p-4 border">
+                  <h3 className="font-bold text-gray-700 mb-3">📊 報表下載</h3>
+                  <div className="grid grid-cols-2 gap-2 mb-3">{[['excel','📗 Excel'],['pdf','📕 PDF']].map(([t,l])=>(<button key={t} onClick={async()=>{const r=await S3.genReport(t,UID);setS3dl(r);}} className="bg-gray-50 border rounded-lg p-3 text-xs text-center hover:bg-gray-100">{l}</button>))}</div>
+                  {s3dl&&<div className="bg-green-50 rounded-lg p-3 text-xs"><p className="font-medium text-green-700">✅ 報表已產生（{s3dl.size}）</p><p className="text-gray-400 mt-1 break-all">{s3dl.key}</p><p className="text-gray-400 mt-0.5">Presigned URL 1小時有效·Glacier省60%</p></div>}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 z-10">
+        <div className="max-w-md mx-auto flex justify-around">
+          {[{k:'home',e:'🏠',l:'首頁'},{k:'cart',e:'🛒',l:'購物車'},{k:'profile',e:'👤',l:'會員中心'}].map(({k,e,l})=>(
+            <button key={k} onClick={()=>setTab(k)} className={'flex flex-col items-center py-3 px-6 '+(tab===k?'text-indigo-900':'text-gray-400')}>
+              <span className="text-xl">{e}</span><span className="text-xs mt-0.5 font-medium">{l}</span>
+            </button>
+          ))}
+        </div>
+      </nav>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(App));
+</script>
+</body>
+</html>
